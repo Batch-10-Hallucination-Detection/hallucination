@@ -23,19 +23,16 @@ def init_db():
 
     db = SessionLocal()
     try:
-        # Seed Domains
-        if not db.query(Domain).filter_by(domain_id="healthcare").first():
-            db.add(Domain(
-                domain_id="healthcare",
-                domain_name="Healthcare & Clinical Medicine",
-                description="High-stakes clinical QA, drug dosages, contraindications, and clinical guidelines."
-            ))
-        if not db.query(Domain).filter_by(domain_id="software").first():
-            db.add(Domain(
-                domain_id="software",
-                domain_name="Software Development",
-                description="Programming Q&A, syntax, library documentation, and API specifications."
-            ))
+        # Seed All 4 Domains
+        default_domains = [
+            ("healthcare", "Healthcare & Clinical Medicine", "High-stakes clinical QA, drug dosages, contraindications, and clinical guidelines."),
+            ("software", "Software Development", "Programming Q&A, syntax, library documentation, and API specifications."),
+            ("biomedical", "Biomedical Research", "Molecular biology, clinical genomics, oncology pathways, and trial literature."),
+            ("general", "General / Open Knowledge", "Encyclopedic QA, science, history, geography, and reading comprehension.")
+        ]
+        for d_id, d_name, d_desc in default_domains:
+            if not db.query(Domain).filter_by(domain_id=d_id).first():
+                db.add(Domain(domain_id=d_id, domain_name=d_name, description=d_desc))
 
         # Seed Models
         default_models = [
