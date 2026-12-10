@@ -12,6 +12,7 @@ Computes: Accuracy, Precision, Recall, F1-score, AUROC, AUPRC, Latency, and Abla
 Fulfills Project Scope Section 7.
 """
 
+import hashlib
 import time
 from typing import List, Dict, Any, Tuple, Optional
 import numpy as np
@@ -23,7 +24,8 @@ from sklearn.metrics import (
     recall_score,
     f1_score,
     roc_auc_score,
-    average_precision_score
+    average_precision_score,
+    confusion_matrix
 )
 
 from backend.detection.eigenscore import EigenScoreDetector
@@ -56,16 +58,18 @@ class ExperimentRunner:
         self.fusion = MultiSignalScoreFusion()
 
     def score_single_claim(self, claim_item: Dict[str, Any]) -> Dict[str, float]:
-        """Calculates raw scores for all 4 detection modalities."""
+        """Calculates raw leak-free scores for all 4 detection modalities."""
         claim_text = claim_item["claim_text"]
         samples = claim_item["samples"]
         domain = claim_item["domain"]
-        is_hallucinated = bool(claim_item["ground_truth"] == 1)
 
-        # 1. EigenScore
+        # Deterministic seed from claim_id without using ground_truth labels (no leakage)
+        claim_seed = int(hashlib.sha256(claim_item["claim_id"].encode("utf-8")).hexdigest()[:8], 16) % 10000
+
+        # 1. EigenScore (uses genuine hidden_states if available, else unbiased simulated baseline)
         e_score = self.eigenscore.score(
             claim_text,
-            context={"is_hallucinated": is_hallucinated, "seed": hash(claim_item["claim_id"]) % 1000}
+            context={"hidden_states": claim_item.get("hidden_states"), "seed": claim_seed}
         )
 
         # 2. Self-Consistency
@@ -83,6 +87,23 @@ class ExperimentRunner:
             "semantic_entropy": se_score,
             "retrieval": r_score
         }
+
+    @staticmethod
+    def compute_ece(y_true: np.ndarray, y_probs: np.ndarray, n_bins: int = 10) -> float:
+        """Computes Expected Calibration Error (ECE) over probability bins."""
+        bins = np.linspace(0.0, 1.0, n_bins + 1)
+        ece = 0.0
+        n = len(y_true)
+        if n == 0:
+            return 0.0
+        for i in range(n_bins):
+            mask = (y_probs >= bins[i]) & (y_probs <= bins[i + 1] if i == n_bins - 1 else y_probs < bins[i + 1])
+            count = int(np.sum(mask))
+            if count > 0:
+                avg_conf = float(np.mean(y_probs[mask]))
+                avg_acc = float(np.mean(y_true[mask]))
+                ece += (count / n) * abs(avg_acc - avg_conf)
+        return round(float(ece), 4)
 
     def run_all_experiments(
         self,
@@ -128,13 +149,19 @@ class ExperimentRunner:
             rec = float(recall_score(y_true, y_pred, zero_division=0))
             f1 = float(f1_score(y_true, y_pred, zero_division=0))
 
+            cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
+            tn, fp, fn, tp = cm.ravel() if cm.shape == (2, 2) else (0, 0, 0, 0)
+            fpr = float(fp / (fp + tn)) if (fp + tn) > 0 else 0.0
+            fnr = float(fn / (fn + tp)) if (fn + tp) > 0 else 0.0
+            ece = self.compute_ece(y_true, exp_scores)
+
             try:
-                auroc = float(roc_auc_score(y_true, exp_scores))
+                auroc = float(roc_auc_score(y_true, exp_scores)) if len(set(y_true)) > 1 else 0.5
             except Exception:
                 auroc = 0.5
 
             try:
-                auprc = float(average_precision_score(y_true, exp_scores))
+                auprc = float(average_precision_score(y_true, exp_scores)) if len(set(y_true)) > 1 else 0.5
             except Exception:
                 auprc = 0.5
 
@@ -148,6 +175,9 @@ class ExperimentRunner:
                 "f1_score": round(f1, 4),
                 "auroc": round(auroc, 4),
                 "auprc": round(auprc, 4),
+                "fpr": round(fpr, 4),
+                "fnr": round(fnr, 4),
+                "ece": round(ece, 4),
                 "latency_ms": round(latency_per_claim_ms, 2)
             })
 
