@@ -136,17 +136,32 @@ class EigenScoreDetector:
 
         return states.astype(np.float32)
 
-    def score(self, text: str, context: Optional[Dict[str, Any]] = None) -> float:
-        """Standard detector scoring interface."""
+    def score_with_details(self, text: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Detailed scoring interface separating genuine LLM hidden states from simulated fallback.
+        """
         context = context or {}
         hidden_states = context.get("hidden_states")
+        execution_mode = "genuine"
 
-        if hidden_states is None:
-            # Simulate or extract from text tokens
+        if hidden_states is not None:
+            if torch is not None and isinstance(hidden_states, torch.Tensor):
+                hidden_states = hidden_states.detach().cpu().numpy()
+            else:
+                hidden_states = np.asarray(hidden_states, dtype=np.float32)
+        else:
+            execution_mode = "simulated"
             is_hallucinated = context.get("is_hallucinated", False)
             seed = context.get("seed", 42)
             hidden_states = self.simulate_hidden_states(text, is_hallucination=is_hallucinated, seed=seed)
 
         result = self.score_from_hidden_states(hidden_states)
-        return result["score"]
+        result["execution_mode"] = execution_mode
+        result["model_name"] = context.get("model_name", "simulated" if execution_mode == "simulated" else "unknown")
+        result["layer_indices"] = context.get("layer_indices", [-1])
+        return result
+
+    def score(self, text: str, context: Optional[Dict[str, Any]] = None) -> float:
+        """Standard detector scoring interface returning float in [0.0, 1.0]."""
+        return self.score_with_details(text, context=context)["score"]
 
