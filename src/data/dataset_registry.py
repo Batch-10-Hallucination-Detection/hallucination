@@ -846,6 +846,109 @@ class DatasetRegistry:
         exported_files["manifest"] = str(manifest_path)
         return exported_files
 
+    def audit_datasets(self) -> Dict[str, Any]:
+        """
+        Audits all 14 datasets for completeness, label consistency, duplicate prompts/claims,
+        evidence availability, and Phase 2 readiness.
+        """
+        seen_prompts = set()
+        seen_claims = set()
+        duplicate_prompts: List[str] = []
+        duplicate_claims: List[str] = []
+        label_totals = {"Supported": 0, "Contradicted": 0, "Unverifiable": 0, "Other": 0}
+        domain_totals: Dict[str, int] = {}
+        dataset_reports = []
+
+        for d_id, d_obj in self._cache.items():
+            meta = d_obj["metadata"]
+            samples = d_obj.get("samples", [])
+            d_labels = {"Supported": 0, "Contradicted": 0, "Unverifiable": 0}
+            d_claims_count = 0
+            missing_evidence = 0
+
+            for s in samples:
+                p_norm = " ".join(s.get("prompt", "").lower().split())
+                if p_norm in seen_prompts:
+                    duplicate_prompts.append(s.get("id", d_id))
+                seen_prompts.add(p_norm)
+
+                if not s.get("evidence"):
+                    missing_evidence += 1
+
+                for c in s.get("claims", []):
+                    d_claims_count += 1
+                    lbl = c.get("label", "Unverifiable")
+                    if lbl in d_labels:
+                        d_labels[lbl] += 1
+                        label_totals[lbl] += 1
+                    else:
+                        label_totals["Other"] += 1
+
+                    c_norm = " ".join(c.get("text", "").lower().split())
+                    if c_norm in seen_claims:
+                        duplicate_claims.append(c.get("claim_id", d_id))
+                    seen_claims.add(c_norm)
+
+            dom = meta.get("domain", "general")
+            domain_totals[dom] = domain_totals.get(dom, 0) + d_claims_count
+
+            dataset_reports.append({
+                "id": d_id,
+                "name": meta["name"],
+                "tier": meta["tier"],
+                "domain": dom,
+                "sample_count": len(samples),
+                "claims_count": d_claims_count,
+                "label_distribution": d_labels,
+                "missing_evidence_samples": missing_evidence,
+                "audit_status": "verified_seed" if len(samples) < 20 else "full_benchmark",
+                "needs_expansion_for_phase2d": len(samples) < 20
+            })
+
+        return {
+            "total_datasets": len(self._cache),
+            "total_samples": sum(r["sample_count"] for r in dataset_reports),
+            "total_claims": sum(r["claims_count"] for r in dataset_reports),
+            "label_totals": label_totals,
+            "domain_claim_totals": domain_totals,
+            "duplicate_prompts_count": len(duplicate_prompts),
+            "duplicate_claims_count": len(duplicate_claims),
+            "duplicate_prompt_ids": duplicate_prompts,
+            "duplicate_claim_ids": duplicate_claims,
+            "datasets": dataset_reports
+        }
+
+    def get_split_claims(
+        self,
+        split: str = "all",
+        train_ratio: float = 0.50,
+        val_ratio: float = 0.20,
+        dataset_ids: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        Deterministically groups claims by prompt_id into leak-free train/val/test splits
+        using a SHA-256 hash of prompt_id so related claims never span splits.
+        """
+        import hashlib
+        claims = self.get_all_claims(dataset_ids=dataset_ids)
+        if split == "all":
+            return claims
+
+        selected = []
+        for c in claims:
+            h = int(hashlib.sha256(c["prompt_id"].encode("utf-8")).hexdigest()[:8], 16) / float(0xFFFFFFFF)
+            if h < train_ratio:
+                assigned = "train"
+            elif h < (train_ratio + val_ratio):
+                assigned = "val"
+            else:
+                assigned = "test"
+            if assigned == split:
+                c_copy = dict(c)
+                c_copy["split"] = assigned
+                selected.append(c_copy)
+        return selected
+
 
 # Singleton instance
 registry = DatasetRegistry()
