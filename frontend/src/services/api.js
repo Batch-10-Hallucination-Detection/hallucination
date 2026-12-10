@@ -20,6 +20,11 @@ export const apiService = {
   getDatasetDetails: (id) => client.get(`/api/datasets/${id}`),
   reloadDatasets: () => client.post('/api/datasets/load'),
   submitAnalysis: (payload) => client.post('/api/analysis', payload),
+  parseDocument: (formData) =>
+    client.post('/api/documents/parse', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  analyzeDocumentPairs: (payload) => client.post('/api/documents/analyze', payload),
   getEvaluationMetrics: () => client.get('/api/evaluation/metrics'),
   runEigenScore: (text, context) => client.post('/api/detection/eigenscore', { text, context }),
   runConsistency: (text, context) => client.post('/api/detection/consistency', { text, context }),
