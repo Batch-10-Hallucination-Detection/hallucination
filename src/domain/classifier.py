@@ -106,28 +106,27 @@ class DomainClassifier:
                 scores["software"] += 3.5
                 matched_words["software"].append("code_syntax_pattern")
 
-        # 2. Tokenized & substring keyword matching
-        words = set(re.findall(r"\b[a-zA-Z0-9_\-\.]{2,}\b", t_lower))
+        # 2. Word-boundary lexical matching (prevents false substring hits e.g. 'react' in 'reaction', 'api' in 'capital')
+        words = set(re.findall(r"\b[a-zA-Z0-9_\-\.]+\b", t_lower))
 
         for domain, keywords in DOMAIN_KEYWORDS.items():
             for kw in keywords:
-                # Multi-word keyword match
-                if " " in kw:
-                    if kw in t_lower:
+                # Multi-word keyword or special symbol match
+                if " " in kw or any(ch in kw for ch in "+/()."):
+                    pattern = r"(?<!\w)" + re.escape(kw) + r"(?!\w)"
+                    if re.search(pattern, t_lower):
                         scores[domain] += 2.5
                         matched_words[domain].append(kw)
                 else:
-                    if kw in words or kw in t_lower:
+                    if kw in words:
                         scores[domain] += 1.5
                         matched_words[domain].append(kw)
 
-        # 3. Handle Special Disambiguations
-        # If words like "dosage", "contraindicated", "prescribe", "treatment", "adverse" exist, healthcare boost
-        if any(w in t_lower for w in ["dosage", "contraindication", "contraindicated", "adverse reaction", "mg/kg", "eGFR"]):
+        # 3. Handle Special Disambiguations (using word boundaries)
+        if any(re.search(r"\b" + re.escape(w) + r"\b", t_lower) for w in ["dosage", "contraindication", "contraindicated", "adverse reaction", "mg/kg", "egfr"]):
             scores["healthcare"] += 4.0
 
-        # If programming constructs like "fastapi", "asyncio", "function", "pip", "npm", "debug", "sql" exist, software boost
-        if any(w in t_lower for w in ["asyncio", "taskgroup", "fastapi", "coroutine", "python 3", "react", "database schema", "endpoint"]):
+        if any(re.search(r"\b" + re.escape(w) + r"\b", t_lower) for w in ["asyncio", "taskgroup", "fastapi", "coroutine", "python 3", "react", "database schema", "endpoint"]):
             scores["software"] += 4.0
 
         # 4. Normalize scores into confidence distribution
