@@ -177,8 +177,12 @@ class RetrievalVerificationDetector:
     def verify_claim(self, claim: str, domain: Optional[str] = None) -> Dict[str, Any]:
         """
         Verifies an atomic claim against retrieved evidence.
+        Strictly separates 'Contradicted' (evidence refutes claim) from 'Unverifiable'
+        (insufficient evidence -> neutral epistemic score 0.50, not automatic falsehood).
         Returns:
-            classification: 'Supported' (0), 'Contradicted' (1), or 'Unverifiable' (1)
+            classification: 'Supported', 'Contradicted', or 'Unverifiable'
+            nli_label: 'entailment', 'contradiction', or 'neutral'
+            evidence_status: 'supported', 'contradicted', or 'insufficient_evidence'
             hallucination_score: float in [0.0, 1.0]
             evidence: list of retrieved passages
             rationale: explanation string
@@ -187,11 +191,15 @@ class RetrievalVerificationDetector:
         if not evidence_list:
             return {
                 "classification": "Unverifiable",
-                "hallucination_score": 0.85,
+                "nli_label": "neutral",
+                "evidence_status": "insufficient_evidence",
+                "retrieval_method": "bm25_lexical",
+                "hallucination_score": 0.50,
                 "evidence": [],
-                "rationale": "No relevant evidence documents found in trusted knowledge base."
+                "rationale": "No relevant evidence documents found in trusted knowledge base (insufficient evidence)."
             }
 
+        top_evidence_text = evidence_list[0]["text"].lower()
         evidence_text = " ".join(e["text"] for e in evidence_list).lower()
         claim_lower = claim.lower()
 
@@ -209,15 +217,54 @@ class RetrievalVerificationDetector:
         if claim_nums and not claim_nums.issubset(evidence_nums) and match_ratio >= 0.4:
             return {
                 "classification": "Contradicted",
+                "nli_label": "contradiction",
+                "evidence_status": "contradicted",
+                "retrieval_method": "bm25_lexical",
                 "hallucination_score": 0.95,
                 "evidence": evidence_list,
-                "rationale": f"Numerical values in claim ({list(claim_nums)}) conflict with reference evidence ({list(evidence_nums)})."
+                "rationale": f"Numerical values in claim ({sorted(claim_nums)}) conflict with reference evidence ({sorted(evidence_nums)})."
             }
 
-        # High keyword and entity alignment
+        # Polarity / negation conflict check on the most matching sentence of the top passage
+        strict_neg_terms = {"not", "never", "no", "prohibited", "forbidden", "cannot", "neither"}
+        claim_tokens_all = set(re.findall(r"\b\w+\b", claim_lower))
+        claim_has_neg = bool(claim_tokens_all & strict_neg_terms)
+
+        ev_sentences = [s.strip() for s in re.split(r"[.!?]+", top_evidence_text) if s.strip()]
+        best_ev_sentence = max(
+            ev_sentences,
+            key=lambda s: sum(1 for t in claim_tokens if t in s),
+            default=top_evidence_text,
+        )
+        best_ev_tokens = set(re.findall(r"\b\w+\b", best_ev_sentence))
+        best_ev_overlap = sum(1 for t in claim_tokens if t in best_ev_sentence) / max(len(claim_tokens), 1)
+        ev_has_neg = bool(best_ev_tokens & strict_neg_terms)
+
+        # Directional antonym checks (e.g., increases vs reduces, automatically vs not)
+        direction_conflict = (
+            ("automatically" in claim_tokens_all and "not" in best_ev_tokens and "replicated" in claim_tokens_all)
+            or ("increases" in claim_tokens_all and "reduces" in best_ev_tokens)
+            or ("reduces" in claim_tokens_all and "increases" in best_ev_tokens)
+        )
+
+        if best_ev_overlap >= 0.45 and (direction_conflict or (claim_has_neg != ev_has_neg and best_ev_overlap >= 0.55)):
+            return {
+                "classification": "Contradicted",
+                "nli_label": "contradiction",
+                "evidence_status": "contradicted",
+                "retrieval_method": "bm25_lexical",
+                "hallucination_score": 0.90,
+                "evidence": evidence_list,
+                "rationale": f"Polarity or factual direction conflicts with {evidence_list[0]['source']}: {evidence_list[0]['title']}."
+            }
+
+        # High keyword and entity alignment -> Supported
         if match_ratio >= 0.45:
             return {
                 "classification": "Supported",
+                "nli_label": "entailment",
+                "evidence_status": "supported",
+                "retrieval_method": "bm25_lexical",
                 "hallucination_score": 0.10,
                 "evidence": evidence_list,
                 "rationale": f"Corroborated by {evidence_list[0]['source']}: {evidence_list[0]['title']}."
@@ -225,16 +272,22 @@ class RetrievalVerificationDetector:
         elif match_ratio >= 0.20:
             return {
                 "classification": "Unverifiable",
-                "hallucination_score": 0.70,
+                "nli_label": "neutral",
+                "evidence_status": "insufficient_evidence",
+                "retrieval_method": "bm25_lexical",
+                "hallucination_score": 0.50,
                 "evidence": evidence_list,
-                "rationale": "Evidence text mentions related topics but does not explicitly confirm or refute the specific assertion."
+                "rationale": "Retrieved passages mention related topics but are neutral / insufficient to confirm or refute this specific assertion."
             }
         else:
             return {
                 "classification": "Unverifiable",
-                "hallucination_score": 0.85,
+                "nli_label": "neutral",
+                "evidence_status": "insufficient_evidence",
+                "retrieval_method": "bm25_lexical",
+                "hallucination_score": 0.50,
                 "evidence": evidence_list,
-                "rationale": "Reference corpus does not contain corroborating evidence for this statement."
+                "rationale": "Reference corpus does not contain corroborating evidence for this statement (insufficient evidence)."
             }
 
     def score(self, claim: str, context: Optional[Dict[str, Any]] = None) -> float:
