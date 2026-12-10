@@ -74,10 +74,30 @@ def test_full_analysis_workflow(client):
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "completed"
+    assert "execution_mode" in data
     assert "claims" in data
     assert len(data["claims"]) >= 1
     assert "overall_assessment" in data
     assert "overall_risk_score" in data
+
+    # Verify persisted report retrieval (Phase 2A)
+    report_res = client.get(f"/api/reports/{data['analysis_id']}")
+    assert report_res.status_code == 200
+    report_data = report_res.json()
+    assert report_data["session_id"] == data["analysis_id"]
+    assert report_data["claims_count"] == len(data["claims"])
+
+
+def test_dataset_audit_and_domain_classify(client):
+    audit_res = client.get("/api/datasets/audit")
+    assert audit_res.status_code == 200
+    audit_data = audit_res.json()
+    assert audit_data["total_datasets"] == 14
+    assert audit_data["duplicate_claims_count"] == 0
+
+    cls_res = client.post("/api/domain/classify", json={"prompt": "Patient had an adverse drug reaction to metformin."})
+    assert cls_res.status_code == 200
+    assert cls_res.json()["domain"] == "healthcare"
 
 
 def test_get_evaluation_metrics(client):
@@ -88,5 +108,42 @@ def test_get_evaluation_metrics(client):
     assert len(data["experiments"]) == 7
     exp_ids = [e["experiment"] for e in data["experiments"]]
     assert exp_ids == ["E1", "E2", "E3", "E4", "E5", "E6", "E7"]
+
+
+def test_document_parse_and_analyze_endpoints(client):
+    doc_text = (
+        "Question: What is the initial dose of metformin?\n"
+        "Response: The recommended starting dose of metformin is 500 mg orally twice daily.\n\n"
+        "Question: Does PostgreSQL logical replication sync sequences?\n"
+        "Response: PostgreSQL logical replication automatically synchronizes all serial sequences in real time."
+    )
+    parse_res = client.post(
+        "/api/documents/parse",
+        data={"filename": "sample.txt", "text_content": doc_text},
+    )
+    assert parse_res.status_code == 200
+    parsed = parse_res.json()
+    assert parsed["pairs_count"] == 2
+    assert parsed["pairs"][0]["question"].startswith("What is the initial dose")
+    assert "500 mg" in parsed["pairs"][0]["response"]
+
+    analyze_res = client.post(
+        "/api/documents/analyze",
+        json={
+            "filename": "sample.txt",
+            "domain": "auto",
+            "model": "llama-3-8b",
+            "items": [
+                {"pair_id": p["pair_id"], "question": p["question"], "response": p["response"]}
+                for p in parsed["pairs"]
+            ],
+        },
+    )
+    assert analyze_res.status_code == 200
+    analyzed = analyze_res.json()
+    assert analyzed["total_pairs"] == 2
+    assert len(analyzed["results"]) == 2
+    assert analyzed["results"][0]["domain"] == "healthcare"
+    assert analyzed["results"][1]["domain"] == "software"
 
 
