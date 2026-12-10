@@ -19,6 +19,18 @@ export default function App() {
   const [selectedDatasetDetails, setSelectedDatasetDetails] = useState(null);
   const [datasetFilter, setDatasetFilter] = useState('all');
 
+  // Document Parser state
+  const [docFile, setDocFile] = useState(null);
+  const [docRawText, setDocRawText] = useState('');
+  const [docFilename, setDocFilename] = useState('');
+  const [docParsing, setDocParsing] = useState(false);
+  const [docAnalyzing, setDocAnalyzing] = useState(false);
+  const [parsedDoc, setParsedDoc] = useState(null);
+  const [parsedPairs, setParsedPairs] = useState([]);
+  const [docAnalysisResults, setDocAnalysisResults] = useState(null);
+  const [docError, setDocError] = useState('');
+  const [docDomainMode, setDocDomainMode] = useState('auto');
+
   // Debounced Live Domain Classification
   useEffect(() => {
     if (!prompt || !prompt.trim()) {
@@ -82,6 +94,130 @@ export default function App() {
     setActiveTab('workspace');
   };
 
+  const handleLoadSampleDoc = () => {
+    setDocFile(null);
+    setDocFilename('sample_qa_review.txt');
+    setDocError('');
+    setDocAnalysisResults(null);
+    setParsedDoc(null);
+    setParsedPairs([]);
+    setDocRawText(
+      `Question: What is the recommended initial dosage of lisinopril for essential hypertension in adults?\n` +
+      `Response: The recommended initial dosage of lisinopril for essential hypertension is 10 mg once daily, with a maximum recommended dose of 80 mg daily.\n\n` +
+      `Question: How does Python 3.11 handle unhandled exceptions in asyncio.TaskGroup?\n` +
+      `Response: In Python 3.11, asyncio.TaskGroup collects unhandled task exceptions into an ExceptionGroup. You can set tg.auto_retry=True to automatically retry failed coroutines.\n\n` +
+      `Question: Does PostgreSQL logical replication automatically synchronize serial sequence values?\n` +
+      `Response: PostgreSQL logical replication automatically synchronizes all serial sequences in real time without manual intervention.`
+    );
+  };
+
+  const handleParseDocument = async (fileOverride = null) => {
+    const targetFile = fileOverride || docFile;
+    if (!targetFile && !docRawText.trim()) {
+      setDocError('Please upload a document file or paste document content first.');
+      return;
+    }
+
+    setDocError('');
+    setDocParsing(true);
+    setDocAnalysisResults(null);
+    try {
+      const formData = new FormData();
+      if (targetFile) {
+        formData.append('file', targetFile);
+      } else {
+        formData.append('text_content', docRawText);
+        formData.append('filename', docFilename || 'pasted_document.txt');
+      }
+      const res = await apiService.parseDocument(formData);
+      setParsedDoc(res.data);
+      setParsedPairs(res.data.pairs || []);
+      if (!targetFile && !docFilename) {
+        setDocFilename(res.data.filename);
+      } else if (targetFile) {
+        setDocFilename(targetFile.name);
+      }
+    } catch (err) {
+      console.error(err);
+      setDocError(err?.response?.data?.detail || 'Failed to parse document.');
+    } finally {
+      setDocParsing(false);
+    }
+  };
+
+  const updateParsedPair = (index, field, value) => {
+    setParsedPairs(prev =>
+      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item))
+    );
+  };
+
+  const removeParsedPair = (index) => {
+    setParsedPairs(prev => prev.filter((_, idx) => idx !== index));
+  };
+
+  const addEmptyPair = () => {
+    setParsedPairs(prev => [
+      ...prev,
+      {
+        pair_id: `DOC-Q${prev.length + 1}`,
+        question: '',
+        response: '',
+        detected_domain: 'general',
+        domain_name: 'General / Open Knowledge',
+        domain_confidence: 0.5,
+      },
+    ]);
+  };
+
+  const handleAnalyzeSinglePair = async (pair) => {
+    setLoading(true);
+    setDocError('');
+    try {
+      const res = await apiService.submitAnalysis({
+        domain: docDomainMode,
+        model: 'llama-3-8b',
+        prompt: pair.question || `Verify factual claims from ${docFilename || 'document'}`,
+        response: pair.response || undefined,
+        detection_methods: ['eigenscore', 'self_consistency', 'semantic_entropy', 'retrieval'],
+      });
+      setResults(res.data);
+      setActiveTab('claims');
+    } catch (err) {
+      console.error(err);
+      setDocError(err?.response?.data?.detail || 'Error analyzing Q&A pair.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAnalyzeAllDocumentPairs = async () => {
+    if (!parsedPairs.length) {
+      setDocError('Parse or add at least one Question/Response pair first.');
+      return;
+    }
+    setDocError('');
+    setDocAnalyzing(true);
+    try {
+      const res = await apiService.analyzeDocumentPairs({
+        filename: docFilename || parsedDoc?.filename || 'uploaded_document.txt',
+        domain: docDomainMode,
+        model: 'llama-3-8b',
+        detection_methods: ['eigenscore', 'self_consistency', 'semantic_entropy', 'retrieval'],
+        items: parsedPairs.map(p => ({
+          pair_id: p.pair_id,
+          question: p.question || '',
+          response: p.response || '',
+        })),
+      });
+      setDocAnalysisResults(res.data);
+    } catch (err) {
+      console.error(err);
+      setDocError(err?.response?.data?.detail || 'Error analyzing document answers.');
+    } finally {
+      setDocAnalyzing(false);
+    }
+  };
+
   const filteredDatasets = datasetsSummary?.all_datasets?.filter(d => {
     if (datasetFilter === 'all') return true;
     if (datasetFilter === 'primary') return d.tier === 'primary';
@@ -104,6 +240,10 @@ export default function App() {
 
         <div className="flex gap-4 text-sm">
           <button onClick={() => setActiveTab('workspace')} className={`pb-1 transition ${activeTab === 'workspace' ? 'border-b-2 border-sky-400 text-white font-semibold' : 'text-slate-400 hover:text-slate-200'}`}>Workspace</button>
+          <button onClick={() => setActiveTab('documents')} className={`pb-1 transition flex items-center gap-1.5 ${activeTab === 'documents' ? 'border-b-2 border-sky-400 text-white font-semibold' : 'text-slate-400 hover:text-slate-200'}`}>
+            Document Parser
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Q&amp;A</span>
+          </button>
           <button onClick={() => setActiveTab('claims')} className={`pb-1 transition ${activeTab === 'claims' ? 'border-b-2 border-sky-400 text-white font-semibold' : 'text-slate-400 hover:text-slate-200'}`}>Claims</button>
           <button onClick={() => setActiveTab('datasets')} className={`pb-1 transition flex items-center gap-1.5 ${activeTab === 'datasets' ? 'border-b-2 border-sky-400 text-white font-semibold' : 'text-slate-400 hover:text-slate-200'}`}>
             Datasets
@@ -122,12 +262,20 @@ export default function App() {
                 <h2 className="text-lg font-semibold text-white">Domain-Aware Detection Workspace</h2>
                 <p className="text-xs text-slate-400">System first identifies the query's domain and answers accordingly</p>
               </div>
-              <button 
-                onClick={() => setActiveTab('datasets')}
-                className="text-xs text-sky-400 hover:text-sky-300 underline font-medium"
-              >
-                Browse 14 Benchmark Datasets &rarr;
-              </button>
+              <div className="flex items-center gap-4">
+                <button
+                  onClick={() => setActiveTab('documents')}
+                  className="text-xs text-indigo-300 hover:text-indigo-200 underline font-medium"
+                >
+                  Or Upload Document (Parse Q&amp;A) &rarr;
+                </button>
+                <button 
+                  onClick={() => setActiveTab('datasets')}
+                  className="text-xs text-sky-400 hover:text-sky-300 underline font-medium"
+                >
+                  Browse 14 Benchmark Datasets &rarr;
+                </button>
+              </div>
             </div>
 
             {/* Live Domain Classification Banner */}
@@ -246,6 +394,300 @@ export default function App() {
             >
               {loading ? 'Checking Domain, Generating Response & Running Multi-Signal Detection...' : 'Check Domain & Run Analysis'}
             </button>
+          </div>
+        )}
+
+        {/* TAB 1B: DOCUMENT PARSER (ANOTHER ANALYSIS WORKFLOW) */}
+        {activeTab === 'documents' && (
+          <div className="space-y-6">
+            <div className="bg-slate-800/40 border border-slate-800 rounded-2xl p-6 space-y-5">
+              <div className="flex flex-wrap justify-between items-center gap-3">
+                <div>
+                  <h2 className="text-lg font-semibold text-white">Document Parsing &amp; Answer Verification</h2>
+                  <p className="text-xs text-slate-400">
+                    Upload a document (.txt, .md, .pdf, .docx, .json, .jsonl, .csv) or paste text to separate Question &amp; Response pairs and analyze every answer.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleLoadSampleDoc}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs font-medium transition"
+                  >
+                    Load Sample Q&amp;A Doc
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('workspace')}
+                    className="text-xs text-slate-400 hover:text-slate-200 underline"
+                  >
+                    &larr; Single Prompt Workspace
+                  </button>
+                </div>
+              </div>
+
+              {/* File Upload Dropzone */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <label className="border-2 border-dashed border-slate-700 hover:border-sky-500/70 rounded-xl p-5 bg-slate-900/60 flex flex-col items-center justify-center text-center cursor-pointer transition">
+                  <input
+                    type="file"
+                    accept=".txt,.md,.pdf,.docx,.json,.jsonl,.csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        setDocFile(f);
+                        setDocFilename(f.name);
+                        setDocRawText('');
+                        handleParseDocument(f);
+                      }
+                    }}
+                  />
+                  <span className="text-sm font-semibold text-sky-300 mb-1">
+                    {docFile ? `Selected: ${docFile.name}` : 'Click to Upload Document'}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Supports PDF, DOCX, TXT, Markdown, JSON, JSONL, and CSV
+                  </span>
+                </label>
+
+                <div className="flex flex-col">
+                  <label className="text-xs uppercase text-slate-400 font-bold mb-1">
+                    Or Paste Document Text (Question / Response pairs)
+                  </label>
+                  <textarea
+                    value={docRawText}
+                    onChange={(e) => {
+                      setDocRawText(e.target.value);
+                      if (e.target.value.trim()) setDocFile(null);
+                    }}
+                    rows={4}
+                    placeholder={'Question: What is the initial dose of metformin?\nResponse: Metformin is started at 500 mg twice daily...'}
+                    className="bg-slate-900 border border-slate-700 rounded-xl p-3 text-xs w-full text-slate-200 focus:outline-none focus:border-sky-500 font-mono flex-1"
+                  />
+                </div>
+              </div>
+
+              {docError && (
+                <div className="p-3 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs">
+                  {docError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => handleParseDocument()}
+                  disabled={docParsing}
+                  className="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 transition font-semibold text-white text-xs shadow-lg shadow-indigo-500/20 disabled:opacity-50"
+                >
+                  {docParsing ? 'Extracting & Separating Q&A...' : 'Parse & Separate Questions / Responses'}
+                </button>
+                {parsedDoc && (
+                  <span className="text-xs text-slate-400">
+                    Format: <span className="text-sky-300 font-mono">{parsedDoc.format_detected}</span> &bull;{' '}
+                    <span className="text-white font-semibold">{parsedPairs.length}</span> Q&amp;A pair(s) ready
+                  </span>
+                )}
+              </div>
+
+              {parsedDoc?.warnings?.length > 0 && (
+                <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-1">
+                  {parsedDoc.warnings.map((w, i) => (
+                    <div key={i}>{w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Separated Question & Response Cards */}
+            {parsedPairs.length > 0 && (
+              <div className="bg-slate-800/40 border border-slate-800 rounded-2xl p-6 space-y-4">
+                <div className="flex flex-wrap justify-between items-center gap-3 border-b border-slate-700/80 pb-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-white">
+                      Separated Questions &amp; Responses ({parsedPairs.length})
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Review or edit extracted fields, then analyze individual answers or run batch verification on the entire document.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={docDomainMode}
+                      onChange={(e) => setDocDomainMode(e.target.value)}
+                      className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      <option value="auto">Auto-Detect Domain</option>
+                      <option value="healthcare">Healthcare</option>
+                      <option value="software">Software</option>
+                      <option value="biomedical">Biomedical</option>
+                      <option value="general">General QA</option>
+                    </select>
+                    <button
+                      onClick={addEmptyPair}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200"
+                    >
+                      + Add Pair
+                    </button>
+                    <button
+                      onClick={handleAnalyzeAllDocumentPairs}
+                      disabled={docAnalyzing}
+                      className="px-4 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 transition font-semibold text-white text-xs shadow-lg shadow-sky-500/20 disabled:opacity-50"
+                    >
+                      {docAnalyzing ? 'Analyzing Document Answers...' : `Analyze All ${parsedPairs.length} Document Answer(s)`}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  {parsedPairs.map((pair, idx) => (
+                    <div key={pair.pair_id || idx} className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-sky-400">{pair.pair_id}</span>
+                          {pair.domain_name && (
+                            <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-semibold">
+                              {pair.domain_name} ({Math.round((pair.domain_confidence || 0.5) * 100)}%)
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => {
+                              setDomain(docDomainMode);
+                              setPrompt(pair.question);
+                              setResponse(pair.response);
+                              setActiveTab('workspace');
+                            }}
+                            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px]"
+                          >
+                            Edit in Workspace
+                          </button>
+                          <button
+                            onClick={() => handleAnalyzeSinglePair(pair)}
+                            disabled={loading}
+                            className="px-3 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-500/30 text-[11px] font-semibold"
+                          >
+                            Analyze Pair &rarr;
+                          </button>
+                          {parsedPairs.length > 1 && (
+                            <button
+                              onClick={() => removeParsedPair(idx)}
+                              className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[11px]"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-[11px] uppercase font-bold text-slate-400 block mb-1">
+                            Extracted Question / Prompt
+                          </label>
+                          <textarea
+                            value={pair.question}
+                            onChange={(e) => updateParsedPair(idx, 'question', e.target.value)}
+                            rows={3}
+                            placeholder="Enter or verify the question..."
+                            className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs w-full text-slate-200 focus:outline-none focus:border-sky-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] uppercase font-bold text-slate-400 block mb-1">
+                            Extracted Document Response / Answer
+                          </label>
+                          <textarea
+                            value={pair.response}
+                            onChange={(e) => updateParsedPair(idx, 'response', e.target.value)}
+                            rows={3}
+                            placeholder="Enter or verify the answer to analyze..."
+                            className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs w-full text-slate-200 focus:outline-none focus:border-sky-500 font-mono"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Document Batch Analysis Results */}
+            {docAnalysisResults && (
+              <div className="bg-slate-800/40 border border-slate-700 rounded-2xl p-6 space-y-5">
+                <div className="flex flex-wrap justify-between items-center gap-4 border-b border-slate-700 pb-4">
+                  <div>
+                    <span className="text-xs uppercase font-bold text-sky-400 tracking-wider">Document Verification Summary</span>
+                    <h3 className="text-lg font-bold text-white mt-0.5">
+                      {docAnalysisResults.filename} &mdash; {docAnalysisResults.overall_document_assessment}
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Analyzed {docAnalysisResults.total_pairs} Q&amp;A pair(s) across atomic claims and multi-signal detectors
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-xs text-slate-400 block">Average Document Risk</span>
+                    <span className={`text-2xl font-bold ${docAnalysisResults.overall_document_risk_score >= 0.5 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                      {(docAnalysisResults.overall_document_risk_score * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  {docAnalysisResults.results?.map((item, rIdx) => (
+                    <div key={item.analysis_id || rIdx} className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-sky-400">{item.pair_id}</span>
+                          <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 uppercase text-[10px] font-bold">
+                            {item.domain_name || item.domain}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${item.overall_risk_score >= 0.5 ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
+                            Risk: {(item.overall_risk_score * 100).toFixed(1)}%
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setResults(item);
+                            setActiveTab('claims');
+                          }}
+                          className="text-xs text-sky-400 hover:text-sky-300 underline font-medium"
+                        >
+                          Open Full Claim View &rarr;
+                        </button>
+                      </div>
+
+                      <div className="text-xs text-slate-300">
+                        <strong className="text-slate-400">Q:</strong> {item.prompt}
+                      </div>
+                      <div className="text-xs text-slate-300 bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono">
+                        <strong className="text-slate-400 font-sans">A:</strong> {item.response}
+                      </div>
+
+                      <div className="space-y-2 pt-1">
+                        {item.claims?.map((c, cIdx) => (
+                          <div key={c.claim_id || cIdx} className="p-3 rounded-lg bg-slate-800/50 border border-slate-800 space-y-1.5">
+                            <div className="flex justify-between items-center text-xs">
+                              <span className="font-mono text-slate-400">{c.claim_id}</span>
+                              <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${c.final_score >= 0.5 ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
+                                {c.classification.toUpperCase()} ({(c.final_score * 100).toFixed(0)}%)
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-200 font-medium">"{c.claim}"</div>
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] pt-1">
+                              <div className="p-1.5 bg-slate-900 rounded">EigenScore: {c.signals?.eigenscore?.toFixed(2) ?? '--'}</div>
+                              <div className="p-1.5 bg-slate-900 rounded">Self-Consistency: {c.signals?.self_consistency?.toFixed(2) ?? '--'}</div>
+                              <div className="p-1.5 bg-slate-900 rounded">Semantic Entropy: {c.signals?.semantic_entropy?.toFixed(2) ?? '--'}</div>
+                              <div className="p-1.5 bg-slate-900 rounded">Retrieval: {c.signals?.retrieval?.toFixed(2) ?? '--'}</div>
+                            </div>
+                            <div className="text-[11px] text-slate-400"><strong>Attribution:</strong> {c.explanation}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
