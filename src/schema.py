@@ -56,12 +56,14 @@ class CorpusDocument(BaseModel):
 
 
 class AtomicClaim(BaseModel):
-    """Single checkable claim extracted from an LLM response (FR-5)."""
+    """Single checkable claim extracted from an LLM response (FR-5 / Phase 2 FR-02)."""
     claim_id: str = Field(..., description="Unique claim ID, e.g., 'PROMPT-001-C01'")
     claim: str = Field(..., description="Atomic factual statement")
     source_sentence: Optional[str] = Field(None, description="Original sentence containing the claim")
     char_start: Optional[int] = Field(None, description="Start character offset")
     char_end: Optional[int] = Field(None, description="End character offset")
+    extraction_confidence: float = Field(1.0, ge=0.0, le=1.0, description="Confidence that this unit is a checkable factual claim")
+    is_conditional: bool = Field(False, description="Whether claim expresses a conditional/partial statement")
 
 
 class BenchmarkRow(BaseModel):
