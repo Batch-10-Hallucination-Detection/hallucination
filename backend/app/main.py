@@ -94,6 +94,18 @@ class DocumentAnalyzeRequest(BaseModel):
     items: List[DocumentPairInput]
 
 
+class FusedEigenScoreRequest(BaseModel):
+    prompt: str
+    k_samples: int = Field(5, ge=2, le=20)
+    beta: float = Field(0.25, ge=0.0)
+    alpha: float = Field(1e-3, gt=0.0)
+    centering: str = Field("Jd", description="'Jd' (feature-centered) or 'Jk' (sample-centered)")
+    use_feature_clipping: bool = True
+    seed: int = 42
+    sentence_embeddings: Optional[List[List[float]]] = None
+    token_states_list: Optional[List[List[List[float]]]] = None
+
+
 # Initialize FastAPI app
 app = FastAPI(
     title="Hallucination Detection in Domain-Specific LLM Outputs",
@@ -769,6 +781,77 @@ def get_analysis_report(analysis_id: str, db: Session = Depends(get_db)):
         "claims": claim_reports,
         "detector_execution_logs_count": len(logs)
     }
+
+
+# ==============================================================================
+# INSIDE + TOKEN LOG-DET FUSED EIGENSCORE ENDPOINTS (Review 2 Spec)
+# ==============================================================================
+
+@app.post("/api/detection/fused-eigenscore", tags=["Fused EigenScore"])
+def run_fused_eigenscore(req: FusedEigenScoreRequest):
+    """
+    Executes INSIDE Eq. 4-8 (Feature Clipping + J_d/J_K Covariance + EigenScore E(Y|x))
+    fused with LLM-Check Token-Level Log-Determinant S_tok(x):
+        S_beta(x) = E(Y|x) + beta * S_tok(x)
+    """
+    import numpy as np
+    from backend.detection.inside_fused import (
+        InsideFusedDetector,
+        simulate_query_representations,
+    )
+
+    centering = req.centering if req.centering in ("Jd", "Jk") else "Jd"
+    detector = InsideFusedDetector(
+        alpha=req.alpha,
+        beta=req.beta,
+        centering=centering,
+        use_feature_clipping=req.use_feature_clipping,
+    )
+
+    if req.sentence_embeddings is not None:
+        execution_mode = "genuine"
+        Z = np.asarray(req.sentence_embeddings, dtype=np.float32)
+        tok_list = (
+            [np.asarray(h, dtype=np.float32) for h in req.token_states_list]
+            if req.token_states_list is not None
+            else None
+        )
+    else:
+        execution_mode = "simulated"
+        Z, tok_list = simulate_query_representations(
+            prompt=req.prompt,
+            is_hallucinated=False,
+            k_samples=req.k_samples,
+            seed=req.seed,
+        )
+
+    result = detector.score_query(
+        sentence_embeddings=Z,
+        token_states_list=tok_list,
+        beta=req.beta,
+        centering=centering,
+        apply_feature_clipping=req.use_feature_clipping,
+    )
+    result["execution_mode"] = execution_mode
+    return {"method": "INSIDE+TokenLogDet Fused EigenScore", "result": result}
+
+
+@app.get("/api/evaluation/fused-ablation", tags=["Fused EigenScore"])
+def get_fused_ablation(
+    centering: str = Query("Jd", description="Covariance centering: 'Jd' or 'Jk'"),
+    use_feature_clipping: bool = Query(True, description="Enable Stage 2 Test-Time Feature Clipping"),
+):
+    """
+    Runs the Review-2 ablation suite (K in {3, 5, 10}, 3 seeds, S_beta vs EigenScore)
+    plus the Slide 21 J_d vs J_K mathematical verification table.
+    """
+    from backend.detection.inside_fused import run_slide16_ablation_suite
+
+    mode = centering if centering in ("Jd", "Jk") else "Jd"
+    return run_slide16_ablation_suite(
+        centering=mode,
+        use_feature_clipping=use_feature_clipping,
+    )
 
 
 if __name__ == "__main__":
