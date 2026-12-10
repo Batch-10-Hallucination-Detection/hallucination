@@ -6,7 +6,7 @@ along with automated quality spot-checking.
 """
 
 import re
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from src.schema import AtomicClaim
 
 # Discourse markers and transition phrases to strip from medical statements
@@ -57,13 +57,17 @@ class AtomicClaimExtractor:
         return cleaned
 
     def split_into_sentences(self, text: str) -> List[str]:
-        """Splits text into sentences, protecting medical abbreviations (mg, mL, e.g., i.e., vs.)."""
-        # Protect common medical abbreviations from sentence splitting
-        abbreviations = ["mg.", "ml.", "e.g.", "i.e.", "vs.", "dr.", "pmid.", "fig.", "no."]
+        """Splits text into sentences, protecting medical/scientific abbreviations (mg, mL, e.g., i.e., vs., S. pneumoniae)."""
+        # Protect common abbreviations and single-letter scientific genus initials (e.g. S. pneumoniae, E. coli)
+        abbreviations = ["mg.", "ml.", "e.g.", "i.e.", "vs.", "dr.", "pmid.", "fig.", "no.", "al.", "etc.", "u.s."]
         temp_text = text
         for idx, abbr in enumerate(abbreviations):
             temp_text = temp_text.replace(abbr, f"__ABBR_{idx}__")
             temp_text = temp_text.replace(abbr.upper(), f"__ABBR_UPPER_{idx}__")
+            temp_text = temp_text.replace(abbr.capitalize(), f"__ABBR_CAP_{idx}__")
+
+        # Protect genus initials like 'S. pneumoniae', 'E. coli' (uppercase single letter + period + space + lowercase word)
+        temp_text = re.sub(r"\b([A-Z])\.\s+(?=[a-z])", r"\1__GENUS_DOT__ ", temp_text)
 
         # Sentence boundary split
         raw_sentences = re.split(r"(?<=[.!?])\s+", temp_text)
@@ -73,37 +77,98 @@ class AtomicClaimExtractor:
             sentence = s.strip()
             if not sentence:
                 continue
+            sentence = sentence.replace("__GENUS_DOT__", ".")
             for idx, abbr in enumerate(abbreviations):
                 sentence = sentence.replace(f"__ABBR_{idx}__", abbr)
                 sentence = sentence.replace(f"__ABBR_UPPER_{idx}__", abbr.upper())
+                sentence = sentence.replace(f"__ABBR_CAP_{idx}__", abbr.capitalize())
             restored_sentences.append(sentence)
 
         return restored_sentences
 
+    @staticmethod
+    def _is_checkable_assertion(claim_text: str) -> Tuple[bool, float, bool]:
+        """
+        Filters out non-assertive fragments, pure questions, and subjective opinions.
+        Returns (is_checkable, confidence, is_conditional).
+        """
+        stripped = claim_text.strip()
+        lower = stripped.lower()
+
+        # Skip pure questions
+        if stripped.endswith("?"):
+            return False, 0.0, False
+
+        # Must contain at least 3 words and an assertive predicate/verb or quantitative relation
+        tokens = re.findall(r"\b[a-zA-Z0-9_]+\b", lower)
+        if len(tokens) < 3:
+            return False, 0.0, False
+
+        has_predicate = bool(re.search(
+            r"\b(is|are|was|were|be|been|has|have|had|can|could|may|might|must|should|will|would|"
+            r"causes|cause|acts|act|reduces|reduce|increases|increase|inhibits|inhibit|activates|activate|"
+            r"dosed|recommended|contraindicated|prohibits|prohibit|presents|demonstrates|demonstrated|"
+            r"monitor|monitors|requires|require|administered|initiating|initiates|initiated|indicated|"
+            r"prescribed|given|taken|evaluated|shows|showed|lowered|elevates|elevate|encodes|encode|"
+            r"provides|provide|uses|use|handles|handle|collects|collect|returns|return|occurs|occur|"
+            r"exists|exist|touched|landed|born|awarded|won|accounts|consists|remains|replicated)\b",
+            lower
+        ))
+        has_number_or_code = bool(re.search(r"\d+|`[^`]+`|\(\)", stripped))
+
+        if not has_predicate and not has_number_or_code:
+            return False, 0.2, False
+
+        # Detect opinion hedges vs factual statements
+        is_conditional = any(cond in lower for cond in ["if ", "unless ", "when ", "depending on ", "in patients with "])
+        confidence = 0.92 if has_predicate else 0.72
+        if any(op in lower for op in ["i think", "in my opinion", "arguably", "best guess"]):
+            confidence *= 0.5
+        return True, round(confidence, 3), is_conditional
+
     def extract_claims(self, text: str, prompt_id: str = "PROMPT-001") -> List[AtomicClaim]:
         """
-        Decomposes response text into a list of atomic claims with unique claim IDs.
+        Decomposes response text into a list of atomic claims with unique claim IDs,
+        source character offsets, and extraction confidence.
         """
         sentences = self.split_into_sentences(text)
         claims: List[AtomicClaim] = []
         claim_index = 1
+        search_cursor = 0
 
         for sentence in sentences:
+            sent_start = text.find(sentence, search_cursor)
+            if sent_start == -1:
+                sent_start = text.find(sentence)
+            if sent_start != -1:
+                sent_end = sent_start + len(sentence)
+                search_cursor = sent_end
+            else:
+                sent_start, sent_end = None, None
+
             # Further split compound clauses joined by coordinating conjunctions
             sub_clauses = CONJUNCTION_SPLIT_REGEX.split(sentence)
             for clause in sub_clauses:
                 cleaned_claim = self.clean_claim_text(clause)
-                # Filter out fragments that are too short or non-assertive
-                if len(cleaned_claim) >= self.min_length_chars and re.search(r"[a-zA-Z]{3,}", cleaned_claim):
-                    claim_id = f"{prompt_id}-C{claim_index:02d}"
-                    claims.append(
-                        AtomicClaim(
-                            claim_id=claim_id,
-                            claim=cleaned_claim,
-                            source_sentence=sentence
-                        )
+                if len(cleaned_claim) < self.min_length_chars or not re.search(r"[a-zA-Z]{3,}", cleaned_claim):
+                    continue
+                is_checkable, conf, is_cond = self._is_checkable_assertion(cleaned_claim)
+                if not is_checkable:
+                    continue
+
+                claim_id = f"{prompt_id}-C{claim_index:02d}"
+                claims.append(
+                    AtomicClaim(
+                        claim_id=claim_id,
+                        claim=cleaned_claim,
+                        source_sentence=sentence,
+                        char_start=sent_start,
+                        char_end=sent_end,
+                        extraction_confidence=conf,
+                        is_conditional=is_cond
                     )
-                    claim_index += 1
+                )
+                claim_index += 1
 
         return claims
 
