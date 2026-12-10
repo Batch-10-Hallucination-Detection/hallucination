@@ -69,6 +69,23 @@ def test_retrieval_verification_healthcare():
     assert res_contra["classification"] == "Contradicted"
     assert res_contra["hallucination_score"] >= 0.85
 
+    unverifiable_claim = "Cardionixol-B has an unrelated fictional receptor binding profile."
+    res_unv = detector.verify_claim(unverifiable_claim, domain="healthcare")
+    assert res_unv["classification"] == "Unverifiable"
+    assert res_unv["evidence_status"] == "insufficient_evidence"
+    assert res_unv["hallucination_score"] == 0.50
+
+
+def test_eigenscore_execution_mode_flag():
+    detector = EigenScoreDetector()
+    sim_details = detector.score_with_details("Sample clinical assertion.")
+    assert sim_details["execution_mode"] == "simulated"
+
+    import numpy as np
+    fake_real_states = np.ones((8, 64), dtype=np.float32)
+    gen_details = detector.score_with_details("Sample clinical assertion.", context={"hidden_states": fake_real_states})
+    assert gen_details["execution_mode"] == "genuine"
+
 
 def test_score_fusion_engine():
     fusion = MultiSignalScoreFusion()
