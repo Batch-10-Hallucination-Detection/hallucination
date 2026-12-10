@@ -142,3 +142,89 @@ class EvaluationResult(Base):
 
     model = relationship("ModelInfo", back_populates="evaluation_results")
 
+
+# ==============================================================================
+# PHASE 2 TABLES (Non-breaking additions preserving Phase 1 schema)
+# ==============================================================================
+
+class ModelRun(Base):
+    __tablename__ = "model_runs"
+    run_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    session_id = Column(String(36), ForeignKey("analysis_sessions.session_id"), nullable=False)
+    model_id = Column(String(50), nullable=False)
+    model_version = Column(String(100), default="1.0")
+    execution_mode = Column(String(30), default="simulated")  # 'genuine' or 'simulated'
+    temperature = Column(Float, default=0.8)
+    num_samples = Column(Integer, default=5)
+    seed = Column(Integer, default=42)
+    hidden_states_available = Column(Integer, default=0)  # 0 or 1
+    latency_ms = Column(Float, default=0.0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ClaimEvidenceLink(Base):
+    __tablename__ = "claim_evidence_links"
+    link_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    claim_id = Column(String(36), ForeignKey("claims.claim_id"), nullable=False)
+    evidence_id = Column(String(36), ForeignKey("evidence.evidence_id"), nullable=False)
+    retrieval_method = Column(String(50), default="bm25")
+    nli_label = Column(String(30), default="neutral")  # 'entailment', 'contradiction', 'neutral'
+    nli_confidence = Column(Float, default=0.0)
+    rank = Column(Integer, default=1)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DetectorExecutionLog(Base):
+    __tablename__ = "detector_execution_logs"
+    log_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    session_id = Column(String(36), ForeignKey("analysis_sessions.session_id"), nullable=False)
+    claim_id = Column(String(36), ForeignKey("claims.claim_id"), nullable=True)
+    detector_name = Column(String(60), nullable=False)
+    detector_version = Column(String(30), default="2.0-audit")
+    execution_mode = Column(String(30), default="simulated")
+    activated = Column(Integer, default=1)  # 1 = executed, 0 = skipped by adaptive controller
+    raw_score = Column(Float, nullable=True)
+    latency_ms = Column(Float, default=0.0)
+    details_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ExperimentConfiguration(Base):
+    __tablename__ = "experiment_configurations"
+    config_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    experiment_id = Column(String(20), nullable=False)  # E1..E14
+    name = Column(String(120), nullable=False)
+    active_signals_json = Column(Text, nullable=False)
+    dataset_version = Column(String(50), default="v1.0-audit")
+    random_seed = Column(Integer, default=42)
+    params_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CalibrationResult(Base):
+    __tablename__ = "calibration_results"
+    calibration_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    experiment_id = Column(String(20), nullable=False)
+    fusion_method = Column(String(60), nullable=False)
+    split_name = Column(String(30), default="val")
+    ece_score = Column(Float, default=0.0)
+    auroc = Column(Float, default=0.0)
+    auprc = Column(Float, default=0.0)
+    optimal_threshold = Column(Float, default=0.5)
+    weights_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DatasetVersion(Base):
+    __tablename__ = "dataset_versions"
+    version_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    dataset_id = Column(String(80), nullable=False)
+    version_tag = Column(String(30), default="1.0.0")
+    total_samples = Column(Integer, default=0)
+    total_claims = Column(Integer, default=0)
+    duplicates_removed = Column(Integer, default=0)
+    audit_status = Column(String(40), default="audited")
+    split_counts_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
